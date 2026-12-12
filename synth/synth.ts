@@ -7423,6 +7423,7 @@ class Tone {
     public sfPhases = new Map<string, number>();
     public sfInitialNoteFilterInput1 = new Map<string, number>();
     public sfInitialNoteFilterInput2 = new Map<string, number>();
+    public sfEnvelopePhase: number = 0;
 
     public readonly envelopeComputer: EnvelopeComputer = new EnvelopeComputer(/*true*/);
 
@@ -7445,6 +7446,7 @@ class Tone {
             this.prevPitchExpressions[i] = null;
         }
         this.sfPhases.clear();
+        this.sfEnvelopePhase = 0;
         this.sfInitialNoteFilterInput1.clear();
         this.sfInitialNoteFilterInput2.clear();
         for (let i: number = 0; i < this.noteFilterCount; i++) {
@@ -11966,6 +11968,7 @@ export class Synth {
                 const startOffset: number = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.startAddrsOffset.op);
                 let phase: number = (tone.sfPhases.get(sampleKey) ?? startOffset / waveLength ) * waveLength;
                 let phaseDelta: number = tone.phaseDeltas[0] * sampleRateScale * pitchScale;
+                let envelopePhase: number = tone.sfEnvelopePhase;
                 const dataL: Float32Array = synth.tempInstrumentSampleBufferL;
                 const dataR: Float32Array = synth.tempInstrumentSampleBufferR;
                 const stopIndex: number = bufferIndex + roundedSamplesPerTick;
@@ -11975,10 +11978,10 @@ export class Synth {
                 const panAmt: number = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.pan.op);
                 //const initialAttenuation: number = Math.pow(10, (-Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.initialAttenuation.op) * 0.4) / 200);
                 const sustainAmt = Math.pow(10, -Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.sustainVolEnv.op) / 200);
-                const delayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.delayVolEnv.op) / 1200) * sInfo.sampleRate;
-                const attackTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.attackVolEnv.op) / 1200) * sInfo.sampleRate + delayTime;
-                const holdTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.holdVolEnv.op) / 1200) * sInfo.sampleRate + attackTime;
-                const decayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.decayVolEnv.op)/ 1200) * sInfo.sampleRate + holdTime;
+                const delayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.delayVolEnv.op) / 1200) * synth.samplesPerSecond;
+                const attackTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.attackVolEnv.op) / 1200) * synth.samplesPerSecond + delayTime;
+                const holdTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.holdVolEnv.op) / 1200) * synth.samplesPerSecond + attackTime;
+                const decayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.decayVolEnv.op) / 1200) * synth.samplesPerSecond + holdTime;
                 // const release = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.releaseVolEnv.op);
 
                 for (let sampleIndex: number = bufferIndex; sampleIndex < stopIndex; sampleIndex++) {
@@ -12000,13 +12003,14 @@ export class Synth {
                     const inputSample = a + (b - a) * fraction;
                     const sample = applyFilters(inputSample * volumeScale, initialFilterInput1, initialFilterInput2, filterCount, filters);
 
+                    // @ts-ignore
                     let envelope = 0; //interpolate soundfont adsr
-                    if (phase > delayTime && phase < attackTime) {
-                        envelope = ((phase - delayTime) / (attackTime - delayTime));
-                    } else if (phase < holdTime) {
+                    if (envelopePhase >= delayTime && envelopePhase < attackTime) {
+                        envelope = ((envelopePhase - delayTime) / (attackTime - delayTime));
+                    } else if (envelopePhase < holdTime) {
                         envelope = 1;
-                    } else if (phase < decayTime) {
-                        envelope = 1 + (sustainAmt - 1) * ((phase - holdTime) / (decayTime - holdTime));
+                    } else if (envelopePhase < decayTime) {
+                        envelope = 1 + (sustainAmt - 1) * ((envelopePhase - holdTime) / (decayTime - holdTime));
                     } else {
                         envelope = sustainAmt;
                     }
@@ -12021,11 +12025,13 @@ export class Synth {
 
                     phase += phaseDelta;
                     phaseDelta *= phaseDeltaScale;
+                    envelopePhase += 1;
 
                     layerExpression += expressionDelta;
                 }
 
                 tone.sfPhases.set(sampleKey, phase / waveLength);
+                tone.sfEnvelopePhase = envelopePhase;
 
                 synth.sanitizeFilters(filters);
                 tone.sfInitialNoteFilterInput1.set(sampleKey, initialFilterInput1);

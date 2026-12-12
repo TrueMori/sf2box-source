@@ -6,7 +6,7 @@
 // Page 7 denotes data types, page 16 gives an overview to the whole structure
 // Soundfonts use the RIFF file structure.
 
-import { Dictionary, loadBuiltInSamples, performIntegral, SampleLoadedEvent, sampleLoadEvents, sampleLoadingState, SampleLoadingStatus } from "../SynthConfig"
+import { Dictionary, performIntegral, SampleLoadedEvent, sampleLoadEvents, sampleLoadingState, SampleLoadingStatus } from "../SynthConfig"
 
 enum sampleMode { //loop types
     noLoop,
@@ -786,27 +786,5 @@ export class Soundfont {
         this.sampleInfo = sampleInfo;
         this.url = url;
         this.success = true
-    }
-}
-
-function normalizeSample(samples: Float32Array) {
-    let loudSamples: number[] = new Array(10).fill(0);
-
-    //get loudest samples in the samples array
-    for (const sample of samples) {
-        const smallestIndex = loudSamples.indexOf(Math.min(...loudSamples));
-        if (Math.abs(sample) > smallestIndex) {
-            loudSamples[smallestIndex] = Math.abs(sample);
-        }
-    }
-
-    //average them
-    let average = 0;
-    loudSamples.map((s) => {average += s});
-    average /= loudSamples.length;
-
-    //normalize based on the average
-    for (let i: number = 0; i < samples.length; i++) {
-        samples[i] = samples[i] / average;
     }
 }
