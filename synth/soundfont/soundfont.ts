@@ -6,7 +6,7 @@
 // Page 7 denotes data types, page 16 gives an overview to the whole structure
 // Soundfonts use the RIFF file structure.
 
-import { Dictionary, performIntegral, SampleLoadedEvent, sampleLoadEvents, sampleLoadingState, SampleLoadingStatus } from "../SynthConfig"
+import { Dictionary, loadBuiltInSamples, performIntegral, SampleLoadedEvent, sampleLoadEvents, sampleLoadingState, SampleLoadingStatus } from "../SynthConfig"
 
 enum sampleMode { //loop types
     noLoop,
@@ -416,7 +416,7 @@ export class Soundfont {
                         for (let i = 0; i < samples.length; i++) {
                             samples[i] = (view.getInt16(postByte + i * 2, true) / 32768);
                         }
-                        rawSample = centerWave(samples);
+                        rawSample = samples;
                         intSample = performIntegral(rawSample);
                         currByte += 8 + size + (size % 2);
                         break;
@@ -789,16 +789,24 @@ export class Soundfont {
     }
 }
 
-// Borrowed from Config. TODO: idk but stop repeating code
-function centerWave(wave: Float32Array): Float32Array {
-    let sum: number = 0.0;
-    for (let i: number = 0; i < wave.length; i++) sum += wave[i];
-    const average: number = sum / wave.length;
-    for (let i: number = 0; i < wave.length; i++) wave[i] -= average;
-    performIntegral(wave);
-    // The first sample should be zero, and we'll duplicate it at the end for easier interpolation.
-    const result = new Float32Array(wave.length + 1);
-    result.set(wave);
-    result[wave.length] = 0;
-    return result;
+function normalizeSample(samples: Float32Array) {
+    let loudSamples: number[] = new Array(10).fill(0);
+
+    //get loudest samples in the samples array
+    for (const sample of samples) {
+        const smallestIndex = loudSamples.indexOf(Math.min(...loudSamples));
+        if (Math.abs(sample) > smallestIndex) {
+            loudSamples[smallestIndex] = Math.abs(sample);
+        }
+    }
+
+    //average them
+    let average = 0;
+    loudSamples.map((s) => {average += s});
+    average /= loudSamples.length;
+
+    //normalize based on the average
+    for (let i: number = 0; i < samples.length; i++) {
+        samples[i] = samples[i] / average;
+    }
 }

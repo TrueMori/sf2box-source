@@ -8,7 +8,6 @@ import { events } from "../global/Events";
 import { FilterCoefficients, FrequencyResponse, DynamicBiquadFilter, warpInfinityToNyquist } from "./filtering";
 import { GENERATORS, PresetGenerators, Soundfont } from "./soundfont/soundfont";
 
-
 declare global {
     interface Window {
         AudioContext: any;
@@ -424,10 +423,10 @@ export function makeNotePin(interval: number, time: number, size: number): NoteP
 
 export class Note {
     public pitches: number[];
-    public originalPitch: number;
     public pins: NotePin[];
     public start: number;
     public end: number;
+    public originalPitches: number[];
     public continuesLastPattern: boolean;
 
     public constructor(pitch: number, start: number, end: number, size: number, fadeout: boolean = false) {
@@ -10272,11 +10271,13 @@ export class Synth {
                         tone.passedEndOfNote = false;
                         tone.forceContinueAtStart = forceContinueAtStart;
                         tone.forceContinueAtEnd = forceContinueAtEnd;
-                        if (tone.prevNote && ((tone.prevNote.originalPitch && forceContinueAtStart) || (transition.continues || transition.slides))) {
-                            tone.note.originalPitch = tone.prevNote.originalPitch;
+
+                        if (playSong && tone.prevNote && (tone.note.continuesLastPattern || (transition.continues || transition.slides))) {
+                            tone.note.originalPitches = tone.prevNote.originalPitches;
                         } else {
-                            tone.note.originalPitch = note.pitches[0];
+                            tone.note.originalPitches = note.pitches.toSorted((a, b) => a - b); //must be sorted to keep soundfont samples in order
                         }
+
                         this.computeTone(song, channelIndex, samplesPerTick, tone, false, false);
                     } else {
                         const transition: Transition = instrument.getTransition();
@@ -10358,11 +10359,13 @@ export class Synth {
                             tone.passedEndOfNote = passedEndOfNote;
                             tone.forceContinueAtStart = forceContinueAtStart && prevNoteForThisTone != null;
                             tone.forceContinueAtEnd = forceContinueAtEnd && nextNoteForThisTone != null;
-                            if (tone.prevNote && ((tone.prevNote.originalPitch && forceContinueAtStart) || (transition.continues || transition.slides))) {
-                                tone.note.originalPitch = tone.prevNote.originalPitch;
+
+                            if (tone.prevNote && (tone.note.continuesLastPattern || (transition.continues || transition.slides))) {
+                                tone.note.originalPitches = tone.prevNote.originalPitches;
                             } else {
-                                tone.note.originalPitch = note.pitches[i];
+                                tone.note.originalPitches = note.pitches.toSorted((a, b) => a - b); //must be sorted to keep soundfont samples in order
                             }
+
                             this.computeTone(song, channelIndex, samplesPerTick, tone, false, false);
                         }
                     }
@@ -10544,10 +10547,10 @@ export class Synth {
             //let sampleInfo = Soundfont.loadedSoundfonts[instrument.soundfont].sampleInfo
             //let currSample = Soundfont.getSamplesFromMidiPitch(instrument.soundfont, instrument.soundfontPreset, tone.pitches[0])[0];
             baseExpression = Config.soundfontBaseExpression;
-
-            if (tone.note && tone.note.originalPitch) {
-                const gens = Soundfont.getGeneratorsOfLevelsFromMidiPitch(instrument.soundfont, instrument.soundfontPreset, tone.note.originalPitch);
-                instrumentState.soundfontGens.set(tone.note.originalPitch, gens);
+            if (tone.note && tone.note.originalPitches) {
+                let pitchIndex = tone.note?.pitches.toSorted((a, b) => a - b).findIndex((pitch) => tone.pitches[0] == pitch) ?? 0;
+                const gens = Soundfont.getGeneratorsOfLevelsFromMidiPitch(instrument.soundfont, instrument.soundfontPreset, tone.note.originalPitches[pitchIndex]);
+                instrumentState.soundfontGens.set(tone.pitches[0], gens);
             } else {
                 const gens = Soundfont.getGeneratorsOfLevelsFromMidiPitch(instrument.soundfont, instrument.soundfontPreset, tone.pitches[0]);
                 instrumentState.soundfontGens.set(tone.pitches[0], gens);
@@ -11912,13 +11915,8 @@ export class Synth {
         const sf: Soundfont = Soundfont.loadedSoundfonts[instrumentState.soundfontIndex];
         let pitch: number = 0;
         let gens: PresetGenerators[];
-        if (tone.note && tone.note.originalPitch) {
-            gens = instrumentState.soundfontGens.get(tone.note.originalPitch);
-            pitch = tone.note.originalPitch;
-        } else {
-            gens = instrumentState.soundfontGens.get(tone.pitches[0]); 
-            pitch = tone.pitches[0]
-        }
+        pitch = tone.pitches[0];
+        gens = instrumentState.soundfontGens.get(pitch);
         if (!gens || gens.length == 0) return;
 
         let expression: number = +tone.expression;
@@ -11948,8 +11946,9 @@ export class Synth {
                 originalPitch = (originalPitch == 65535) ? sInfo.originalPitch : originalPitch;
                 //so, this wasnt working, so i tried just subtracting the pitch corrections and it..... worked???
                 //honestly, no idea why. i mean, some idea why, but i couldn't say for sure...
-                const rootFreq = Instrument.frequencyFromPitch(originalPitch - pitchCorrectionCourse - pitchCorrectionFine / 100.0 - sInfo.pCorrection / 100.0);
-                const waveLength = currSample.length;
+                //also, fixed a pitch bug by adding 12. hacky, but honestly could work depending on how pitch is implemented in soundfonts.
+                const rootFreq = Instrument.frequencyFromPitch(originalPitch - pitchCorrectionCourse - pitchCorrectionFine / 100.0 - sInfo.pCorrection / 100.0 + 12);
+                const waveLength = currSample.length;   
                 const loopStart = sInfo.loopStart + Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.startloopAddrsOffset.op);
                 const loopEnd = sInfo.loopEnd + Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.endloopAddrsOffset.op);
                 const canLoop = (loopMode === 1 || loopMode === 3) && loopStart >= 0 && loopEnd > loopStart && loopEnd <= waveLength;
@@ -11961,20 +11960,26 @@ export class Synth {
                 const filterCount: number = tone.noteFilterCount | 0;
                 const volumeScale = instrumentState.volumeScale;
 
-                //generators
                 const scaleTuning = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.scaleTuning.op);
                 const pitchScale = Math.pow(2, (pitch - originalPitch) * (scaleTuning - 100) / 1200);
                 const sampleRateScale = sInfo.sampleRate / rootFreq;
                 const startOffset: number = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.startAddrsOffset.op);
-                //const endOffset: number = Math.min(0, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.endAddrsOffset.op)) //dont wanna do this if it's larger than 0. should always be negative
-                const panAmt: number = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.pan.op);
-                const attenuationScale: number = Math.pow(10, -Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.initialAttenuation.op) / 200);
-
                 let phase: number = (tone.sfPhases.get(sampleKey) ?? startOffset / waveLength ) * waveLength;
                 let phaseDelta: number = tone.phaseDeltas[0] * sampleRateScale * pitchScale;
                 const dataL: Float32Array = synth.tempInstrumentSampleBufferL;
                 const dataR: Float32Array = synth.tempInstrumentSampleBufferR;
                 const stopIndex: number = bufferIndex + roundedSamplesPerTick;
+
+                //generators
+                //const endOffset: number = Math.min(0, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.endAddrsOffset.op)) //dont wanna do this if it's larger than 0. should always be negative
+                const panAmt: number = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.pan.op);
+                //const initialAttenuation: number = Math.pow(10, (-Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.initialAttenuation.op) * 0.4) / 200);
+                const sustainAmt = Math.pow(10, -Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.sustainVolEnv.op) / 200);
+                const delayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.delayVolEnv.op) / 1200) * sInfo.sampleRate;
+                const attackTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.attackVolEnv.op) / 1200) * sInfo.sampleRate + delayTime;
+                const holdTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.holdVolEnv.op) / 1200) * sInfo.sampleRate + attackTime;
+                const decayTime = Math.pow(2, Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.decayVolEnv.op)/ 1200) * sInfo.sampleRate + holdTime;
+                // const release = Soundfont.getGenAmtFromOp(instGens, presetGens, GENERATORS.releaseVolEnv.op);
 
                 for (let sampleIndex: number = bufferIndex; sampleIndex < stopIndex; sampleIndex++) {
                     let index = phase | 0; //sample interpolation
@@ -11994,7 +11999,18 @@ export class Synth {
                     }
                     const inputSample = a + (b - a) * fraction;
                     const sample = applyFilters(inputSample * volumeScale, initialFilterInput1, initialFilterInput2, filterCount, filters);
-                    const output: number = sample * layerExpression * attenuationScale;
+
+                    let envelope = 0; //interpolate soundfont adsr
+                    if (phase > delayTime && phase < attackTime) {
+                        envelope = ((phase - delayTime) / (attackTime - delayTime));
+                    } else if (phase < holdTime) {
+                        envelope = 1;
+                    } else if (phase < decayTime) {
+                        envelope = 1 + (sustainAmt - 1) * ((phase - holdTime) / (decayTime - holdTime));
+                    } else {
+                        envelope = sustainAmt;
+                    }
+                    const output: number = sample * layerExpression * envelope;
 
                     //equal-power curve
                     dataL[sampleIndex] += output * Math.cos((panAmt / 500 + 1) * Math.PI * 0.25) * Math.SQRT2;
